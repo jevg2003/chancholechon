@@ -37,7 +37,7 @@ Estos enlaces describen aportes concretos de Jorge dentro del historial del proy
 
 ## Desarrollo local
 
-Usa Node.js 22.12 o posterior y pnpm 10.34.7, según [package.json](package.json).
+Usa Node.js 22.23.4 o posterior y pnpm 10.34.7, según [package.json](package.json).
 
 ```bash
 git clone https://github.com/jevg2003/chancholechon.git

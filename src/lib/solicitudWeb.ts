@@ -1,4 +1,37 @@
+import { errorTelefono, limpiarTelefono } from './telefono';
 interface Config { apiKey:string; projectId:string; appId:string; siteKey:string; endpoint:string; }
+
+// Mensajes que sí se muestran tal cual al cliente. Cualquier otro error (en inglés,
+// técnico o de Firebase) se cambia por un mensaje general en español.
+class AvisoCliente extends Error {}
+const MSG_TIEMPO = 'La conexión tardó demasiado. Revisa tu internet y reintenta, o escríbenos por WhatsApp.';
+const MSG_RED = 'No pudimos conectarnos. Revisa tu internet y reintenta, o escríbenos por WhatsApp.';
+const MSG_SERVIDOR = 'En este momento no pudimos recibir tu solicitud. Reintenta en unos minutos o escríbenos por WhatsApp.';
+const MSG_GENERAL = 'No pudimos confirmar el envío. Reintenta o escríbenos por WhatsApp.';
+
+/** Rechaza con el aviso de tiempo agotado si la señal se aborta antes de que la promesa termine. */
+function antesDelLimite<T>(promesa: Promise<T>, signal: AbortSignal): Promise<T> {
+ if(signal.aborted) return Promise.reject(new AvisoCliente(MSG_TIEMPO));
+ return new Promise<T>((resolve,reject)=>{
+  const alAbortar = () => reject(new AvisoCliente(MSG_TIEMPO));
+  signal.addEventListener('abort',alAbortar,{once:true});
+  promesa.then(resolve,reject).finally(()=>signal.removeEventListener('abort',alAbortar));
+ });
+}
+
+function mensajeDeError(error: unknown, signal: AbortSignal): string {
+ if(error instanceof AvisoCliente) return error.message;
+ if(signal.aborted || (error instanceof DOMException && (error.name==='AbortError' || error.name==='TimeoutError'))) return MSG_TIEMPO;
+ return MSG_GENERAL;
+}
+
+/** Lee el cuerpo como JSON sin fallar si el servidor devolvió HTML u otra cosa. */
+function leerJson(texto: string): Record<string, unknown> | null {
+ try {
+  const valor: unknown = JSON.parse(texto);
+  return typeof valor==='object' && valor!==null ? valor as Record<string, unknown> : null;
+ } catch { return null; }
+}
 export function initSolicitudWeb(form: HTMLFormElement) {
  const config = JSON.parse(form.dataset.config ?? '{}') as Config;
  const estado = form.querySelector<HTMLElement>('#sol-estado')!;
@@ -6,6 +39,17 @@ export function initSolicitudWeb(form: HTMLFormElement) {
  const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
  const buttonText = button.querySelector<HTMLElement>('.sol-btn-texto') ?? button;
  const exito = form.querySelector<HTMLElement>('.sol-exito');
+ const telefono = form.querySelector<HTMLInputElement>('#sol-telefono');
+ const revisarTelefono = () => telefono?.setCustomValidity(errorTelefono(telefono.value));
+ telefono?.addEventListener('input',()=>{
+  const limpio = limpiarTelefono(telefono.value);
+  if(limpio!==telefono.value) {
+   const cursor = limpiarTelefono(telefono.value.slice(0,telefono.selectionStart ?? telefono.value.length)).length;
+   telefono.value = limpio;
+   telefono.setSelectionRange(cursor,cursor);
+  }
+  revisarTelefono();
+ });
  const setButton = (state: 'idle'|'enviando'|'ok') => {
   button.classList.toggle('is-enviando', state==='enviando');
   button.classList.toggle('is-ok', state==='ok');
@@ -74,20 +118,25 @@ export function initSolicitudWeb(form: HTMLFormElement) {
  }
  form.addEventListener('submit',async event=>{
   event.preventDefault();
-  if(sending || !form.reportValidity()) return;
+  if(sending) return;
+ revisarTelefono();
+ if(!form.reportValidity()) return;
   const data = new FormData(form);
   const payload = {requestId,nombre:String(data.get('nombre')??'').trim(),telefono:String(data.get('telefono')??'').trim(),consulta:String(data.get('consulta')??'').trim(),consentimiento:data.get('consentimiento')==='on',website:String(data.get('website')??'')};
   sending=true;fieldset.disabled=true;form.setAttribute('aria-busy','true');setButton('enviando');estado.classList.remove('sol-estado-ok');estado.textContent='Estamos registrando tu solicitud…';
   const controller = new AbortController();
   const timeout = window.setTimeout(()=>controller.abort(),30000);
   try {
-   const {getToken} = await import('firebase/app-check');
-   const token = await getToken(await appCheck(),false);
-   if(controller.signal.aborted) throw new Error('La conexión tardó demasiado. Reintenta o escríbenos por WhatsApp.');
-   const response = await fetch(config.endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Firebase-AppCheck':token.token},body:JSON.stringify(payload),signal:controller.signal,credentials:'omit'});
-   const result = await response.json();
-   if(!response.ok) throw new Error(typeof result.error==='string'?result.error:'No pudimos confirmar el envío.');
-   if(result.referencia!==requestId) throw new Error('No recibimos confirmación del registro. Reintenta o escríbenos por WhatsApp.');
+   const token = await antesDelLimite((async()=>{
+    const {getToken} = await import('firebase/app-check');
+    return getToken(await appCheck(),false);
+   })(),controller.signal);
+   const response = await fetch(config.endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Firebase-AppCheck':token.token},body:JSON.stringify(payload),signal:controller.signal,credentials:'omit'})
+    .catch(error=>{ throw controller.signal.aborted ? new AvisoCliente(MSG_TIEMPO) : error instanceof TypeError ? new AvisoCliente(MSG_RED) : error; });
+   const result = leerJson(await response.text());
+   if(!response.ok) throw new AvisoCliente(typeof result?.error==='string' && result.error.trim() ? result.error : MSG_SERVIDOR);
+   if(!result) throw new AvisoCliente(MSG_SERVIDOR);
+   if(result.referencia!==requestId) throw new AvisoCliente('No recibimos confirmación del registro. Reintenta o escríbenos por WhatsApp.');
    const ref = `#${String(result.referencia).slice(0,8).toUpperCase()}`;
    estado.classList.add('sol-estado-ok');
    estado.textContent=`✓ ¡Tu solicitud fue enviada con éxito! Referencia ${ref}. Te contactaremos para cotizar; tu reserva queda pendiente de confirmación.`;
@@ -95,7 +144,7 @@ export function initSolicitudWeb(form: HTMLFormElement) {
    clearTimeout(timeout);
    await celebrar(ref).catch(()=>{ if(exito) exito.hidden = true; form.reset(); });
   } catch(error) {
-   estado.textContent=`${error instanceof Error && !/firebase|appcheck|recaptcha/i.test(error.message)?error.message:'No pudimos confirmar el envío. Reintenta o escríbenos por WhatsApp.'} Tus datos siguen en el formulario.`;
+   estado.textContent=`${mensajeDeError(error,controller.signal)} Tus datos siguen en el formulario.`;
    estado.focus();
   } finally {clearTimeout(timeout);sending=false;fieldset.disabled=false;form.removeAttribute('aria-busy');setButton('idle');}
  });

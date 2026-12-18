@@ -36,6 +36,8 @@ export function initProductModal() {
 	let busy = false;
 	/** The visitor asked to close (Esc / atrás) while the open animation was running. */
 	let closePending = false;
+	/** True only while the open animation runs (busy also covers the close animation). */
+	let opening = false;
 	/** Floating photo copy of the open animation, so it can be removed if the dialog closes early. */
 	let openFlyer: HTMLImageElement | null = null;
 
@@ -93,6 +95,8 @@ export function initProductModal() {
 	async function open(source: HTMLElement) {
 		if (busy || dialog!.open) return;
 		busy = true;
+		opening = true;
+		closePending = false;
 		card = source;
 		fill(source);
 
@@ -103,6 +107,7 @@ export function initProductModal() {
 		if (reduce()) {
 			await dialog!.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 }).finished.catch(() => {});
 			busy = false;
+			opening = false;
 			if (closePending) {
 				closePending = false;
 				close();
@@ -152,6 +157,7 @@ export function initProductModal() {
 		flyer.remove();
 		openFlyer = null;
 		busy = false;
+		opening = false;
 
 		// Esc / atrás pressed during the opening: close now that the photo landed.
 		if (closePending) {
@@ -229,7 +235,7 @@ export function initProductModal() {
 	dialog.addEventListener('cancel', (e) => {
 		e.preventDefault();
 		// While opening, remember the request instead of dropping it.
-		if (busy && !closePending && card) closePending = true;
+		if (opening && card) closePending = true;
 		else close();
 	});
 
@@ -247,6 +253,7 @@ export function initProductModal() {
 		document.documentElement.style.overflow = '';
 		card = null;
 		closePending = false;
+		opening = false;
 		busy = false;
 	});
 

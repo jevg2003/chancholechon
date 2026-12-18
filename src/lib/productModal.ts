@@ -34,6 +34,10 @@ export function initProductModal() {
 
 	let card: HTMLElement | null = null;
 	let busy = false;
+	/** The visitor asked to close (Esc / atrás) while the open animation was running. */
+	let closePending = false;
+	/** Floating photo copy of the open animation, so it can be removed if the dialog closes early. */
+	let openFlyer: HTMLImageElement | null = null;
 
 	/** Transform that moves/scales an element sitting at `to` onto `from`. */
 	function invert(from: DOMRect, to: DOMRect, uniform = false) {
@@ -97,8 +101,12 @@ export function initProductModal() {
 		closeBtn.focus({ preventScroll: true });
 
 		if (reduce()) {
-			await dialog!.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 }).finished;
+			await dialog!.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 }).finished.catch(() => {});
 			busy = false;
+			if (closePending) {
+				closePending = false;
+				close();
+			}
 			return;
 		}
 
@@ -106,6 +114,7 @@ export function initProductModal() {
 		const panelRect = panel.getBoundingClientRect();
 		const mediaRect = media.getBoundingClientRect();
 		const flyer = makeFlyer(img.src, mediaRect);
+		openFlyer = flyer;
 
 		source.style.visibility = 'hidden';
 		img.style.opacity = '0';
@@ -141,7 +150,14 @@ export function initProductModal() {
 		await Promise.all([anims[1], anims[2]].map((a) => a.finished.catch(() => {})));
 		img.style.opacity = '';
 		flyer.remove();
+		openFlyer = null;
 		busy = false;
+
+		// Esc / atrás pressed during the opening: close now that the photo landed.
+		if (closePending) {
+			closePending = false;
+			close();
+		}
 	}
 
 	async function close(after?: () => void) {
@@ -150,17 +166,18 @@ export function initProductModal() {
 		const target = card;
 
 		const finish = () => {
+			// Clear card first so the 'close' safety net below knows this close was ours.
+			card = null;
 			dialog!.close();
 			target.style.visibility = '';
 			document.documentElement.style.overflow = '';
-			card = null;
 			busy = false;
 			if (after) after();
 			else target.focus({ preventScroll: true });
 		};
 
 		if (reduce()) {
-			await dialog!.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120 }).finished;
+			await dialog!.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120 }).finished.catch(() => {});
 			finish();
 			return;
 		}
@@ -211,7 +228,26 @@ export function initProductModal() {
 	// Esc: run the animated close instead of the instant native one.
 	dialog.addEventListener('cancel', (e) => {
 		e.preventDefault();
-		close();
+		// While opening, remember the request instead of dropping it.
+		if (busy && !closePending && card) closePending = true;
+		else close();
+	});
+
+	// Safety net: the browser may close the dialog by itself (a second Esc or
+	// back gesture can't be cancelled, see CloseWatcher). finish() sets card to
+	// null before calling dialog.close(), so a card still set here
+	// means the close skipped our cleanup: restore the page.
+	dialog.addEventListener('close', () => {
+		if (!card) return;
+		dialog.getAnimations({ subtree: true }).forEach((a) => a.cancel());
+		openFlyer?.remove();
+		openFlyer = null;
+		img.style.opacity = '';
+		card.style.visibility = '';
+		document.documentElement.style.overflow = '';
+		card = null;
+		closePending = false;
+		busy = false;
 	});
 
 	// "Llenar solicitud": close, then jump to the form with the consulta started for this product.

@@ -124,14 +124,23 @@ export class HeroCarousel {
 		stack.addEventListener('dragstart', (e) => e.preventDefault());
 
 		let dragStartX: number | null = null;
+		let dragStartY = 0;
+		const reset = () => { dragStartX = null; };
 		stack.addEventListener('pointerdown', (e) => {
 			dragStartX = e.clientX;
+			dragStartY = e.clientY;
 		});
+		// Si el navegador toma el gesto para hacer scroll, cancela el arrastre:
+		// si no, el siguiente toque en otra parte de la página cambiaría la foto.
+		stack.addEventListener('pointercancel', reset);
+		window.addEventListener('scroll', reset, { passive: true });
 		window.addEventListener('pointerup', (e) => {
 			if (dragStartX === null) return;
 			const dx = e.clientX - dragStartX;
+			const dy = e.clientY - dragStartY;
 			dragStartX = null;
-			if (Math.abs(dx) < 40 || this.cutouts.length < 2) return;
+			// Solo cuenta un deslizamiento horizontal claro.
+			if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) || this.cutouts.length < 2) return;
 			const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 			const n = this.cutouts.length;
 			const next = dx < 0 ? (this.currentIndex + 1) % n : (this.currentIndex - 1 + n) % n;
@@ -143,10 +152,26 @@ export class HeroCarousel {
 	}
 
 	private wireHoverPause() {
-		const pedestalWrap = document.querySelector('.hero-pedestal-wrap');
-		pedestalWrap?.addEventListener('mouseenter', () => { this.hoverPaused = true; this.syncRotation(); });
-		pedestalWrap?.addEventListener('mouseleave', () => { this.hoverPaused = false; this.syncRotation(); });
-		pedestalWrap?.addEventListener('focusin', () => { this.hoverPaused = true; this.syncRotation(); });
-		pedestalWrap?.addEventListener('focusout', () => { this.hoverPaused = false; this.syncRotation(); });
+		const pedestalWrap = document.querySelector<HTMLElement>('.hero-pedestal-wrap');
+		if (!pedestalWrap) return;
+		// Pausar solo con un mouse de verdad: en celular el toque dispara
+		// mouseenter/focus y dejaba la rotación congelada.
+		pedestalWrap.addEventListener('pointerenter', (e) => {
+			if (e.pointerType !== 'mouse') return;
+			this.hoverPaused = true;
+			this.syncRotation();
+		});
+		pedestalWrap.addEventListener('pointerleave', (e) => {
+			if (e.pointerType !== 'mouse') return;
+			this.hoverPaused = false;
+			this.syncRotation();
+		});
+		// Con teclado (foco visible) también se pausa, como pide WCAG.
+		pedestalWrap.addEventListener('focusin', (e) => {
+			if (!(e.target instanceof HTMLElement) || !e.target.matches(':focus-visible')) return;
+			this.hoverPaused = true;
+			this.syncRotation();
+		});
+		pedestalWrap.addEventListener('focusout', () => { this.hoverPaused = false; this.syncRotation(); });
 	}
 }
